@@ -30,8 +30,21 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Free disk space on runner
+        run: |
+          df -h /
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/.ghcup
+          df -h /
+
       - name: Initialize the project
-        run: make init
+        run: |
+          make init
+          rm -rf benchmarker/userdata/img.zip benchmarker/userdata/__MACOSX
 
       - name: Check for changes in language directories
         id: check-changes
