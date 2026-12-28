@@ -1,0 +1,118 @@
+name: Notify Discord on Failure
+
+on:
+  workflow_run:
+    workflows:
+      - "CI"
+      - "CodeQL"
+      - "GitHub Actions Lint"
+      - "Hadolint Dockerfiles"
+      - "OSV-Scanner PR Scan"
+      - "OSV-Scanner Scheduled Scan"
+      - "Renovate Config Validator"
+    types:
+      - completed
+  workflow_dispatch:
+
+jobs:
+  notify:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'failure' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Send Discord notification
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          TRIGGER_EVENT: ${{ github.event_name }}
+          REPO_NAME: ${{ github.repository }}
+          SERVER_URL: ${{ github.server_url }}
+          SELF_RUN_ID: ${{ github.run_id }}
+          SELF_REF_NAME: ${{ github.ref_name }}
+          SELF_SHA: ${{ github.sha }}
+          SELF_ACTOR: ${{ github.actor }}
+          WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
+          RUN_NUMBER: ${{ github.event.workflow_run.run_number }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          COMMIT_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_EVENT: ${{ github.event.workflow_run.event }}
+          RUN_ACTOR: ${{ github.event.workflow_run.actor.login }}
+          DISPLAY_TITLE: ${{ github.event.workflow_run.display_title }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "$DISCORD_WEBHOOK_URL" ]; then
+            echo "::notice::DISCORD_WEBHOOK_URL secret is not set; skipping Discord notification."
+            exit 0
+          fi
+
+          if [ "$TRIGGER_EVENT" = "workflow_dispatch" ]; then
+            TITLE="Discord Notification Test: ${REPO_NAME}"
+            URL="${SERVER_URL}/${REPO_NAME}/actions/runs/${SELF_RUN_ID}"
+            COLOR=3447003
+            DESCRIPTION="Manual test triggered via workflow_dispatch."
+            BRANCH="${SELF_REF_NAME:-unknown}"
+            EVENT="$TRIGGER_EVENT"
+            SHORT_SHA="${SELF_SHA:0:7}"
+            ACTOR="${SELF_ACTOR:-unknown}"
+          else
+            TITLE="GitHub Actions Failed: ${WORKFLOW_NAME} (#${RUN_NUMBER})"
+            URL="$RUN_URL"
+            COLOR=15158332
+            DESCRIPTION="${DISPLAY_TITLE:-(no title)}"
+            BRANCH="${HEAD_BRANCH:-unknown}"
+            EVENT="${RUN_EVENT:-unknown}"
+            SHORT_SHA="${COMMIT_SHA:0:7}"
+            ACTOR="${RUN_ACTOR:-unknown}"
+          fi
+
+          TITLE="${TITLE:0:250}"
+          DESCRIPTION="${DESCRIPTION:0:500}"
+
+          PAYLOAD=$(jq -n \
+            --arg title "$TITLE" \
+            --arg url "$URL" \
+            --argjson color "$COLOR" \
+            --arg description "$DESCRIPTION" \
+            --arg repo "$REPO_NAME" \
+            --arg branch "$BRANCH" \
+            --arg event "$EVENT" \
+            --arg sha "${SHORT_SHA:-unknown}" \
+            --arg actor "$ACTOR" \
+            '{
+              embeds: [
+                {
+                  title: $title,
+                  url: $url,
+                  color: $color,
+                  description: $description,
+                  fields: [
+                    { name: "Repository", value: $repo, inline: true },
+                    { name: "Branch", value: $branch, inline: true },
+                    { name: "Event", value: $event, inline: true },
+                    { name: "Commit", value: $sha, inline: true },
+                    { name: "Actor", value: $actor, inline: true }
+                  ]
+                }
+              ]
+            }')
+
+          RESP_FILE=$(mktemp)
+          trap 'rm -f "$RESP_FILE"' EXIT
+
+          HTTP_STATUS=$(curl -sS --connect-timeout 10 --max-time 30 \
+            -o "$RESP_FILE" -w '%{http_code}' \
+            -H "Content-Type: application/json" \
+            -d "$PAYLOAD" \
+            "$DISCORD_WEBHOOK_URL")
+
+          if [ "$HTTP_STATUS" -lt 200 ] || [ "$HTTP_STATUS" -ge 300 ]; then
+            echo "::error::Discord webhook returned HTTP ${HTTP_STATUS}"
+            cat "$RESP_FILE" || true
+            exit 1
+          fi
+          echo "Discord notification sent (HTTP ${HTTP_STATUS})."
